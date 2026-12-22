@@ -44,7 +44,7 @@ jobs:
         with:
           cache-read-only: true
 
-      # Update the Unreleased section with the current release note
+      # Record the release notes if the version lacks a changelog entry
       - name: Patch Changelog
         if: ${{ github.event.release.body != '' }}
         env:
@@ -71,12 +71,16 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload ${{ github.event.release.tag_name }} ./build/distributions/*
 
-      # Create a pull request
+      # Open a pull request when the changelog changed
       - name: Create Pull Request
         if: ${{ github.event.release.body != '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          if git diff --quiet -- CHANGELOG.md; then
+            exit 0
+          fi
+
           VERSION="${{ github.event.release.tag_name }}"
           BRANCH="changelog-update-$VERSION"
           LABEL="release changelog"

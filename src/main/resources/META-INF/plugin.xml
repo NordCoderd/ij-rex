@@ -2,18 +2,34 @@
 <idea-plugin>
     <id>com.github.nordcoderd.ijrex</id>
     <name>ij-rex</name>
-    <vendor>nordcoderd</vendor>
+    <vendor email="tech@protsenko.dev" url="https://protsenko.dev">Dmitry Protsenko</vendor>
     <description><![CDATA[
-        <p><b>ij-rex</b> is a repository that provides a pure template to make it easier to create a new plugin project.</p>
-        <p>The main goal of this template is to speed up the setup phase of plugin development for both new and experienced developers by preconfiguring the project scaffold and CI, linking to the proper documentation pages, and keeping everything organized.</p>
+        <p><b>ij-rex</b> replaces IntelliJ IDEA's built-in terminal backend with <a href="https://superlogical.com">Rex</a>, keeping terminal sessions persistent across IDE restarts and live-synced with Rex.app.</p>
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
+    <depends>org.jetbrains.plugins.terminal</depends>
 
-    <resource-bundle>messages.MyBundle</resource-bundle>
+    <resource-bundle>messages.RexBundle</resource-bundle>
 
-    <extensions defaultExtensionNs="com.intellij">
-        <toolWindow factoryClass="com.github.nordcoderd.ijrex.toolWindow.MyToolWindowFactory" id="MyToolWindow"/>
-        <postStartupActivity implementation="com.github.nordcoderd.ijrex.startup.MyProjectActivity" />
+    <extensions defaultExtensionNs="org.jetbrains.plugins.terminal">
+        <shellExecOptionsCustomizer implementation="com.github.nordcoderd.ijrex.idea.RexShellExecOptionsCustomizer"/>
+        <toolWindowInitializer implementation="com.github.nordcoderd.ijrex.idea.RexTerminalToolWindowInitializer"/>
     </extensions>
+
+    <projectListeners>
+        <listener class="com.github.nordcoderd.ijrex.idea.RexTerminalTabTitleListener"
+                  topic="com.intellij.terminal.frontend.toolwindow.TerminalTabsManagerListener"/>
+    </projectListeners>
+
+    <actions resource-bundle="messages.RexBundle">
+        <group id="IjRex.TerminalActions" text="Rex" popup="false">
+            <action id="IjRex.ToggleBackend" class="com.github.nordcoderd.ijrex.idea.ToggleRexBackendAction"/>
+            <add-to-group group-id="Terminal.ToolWindowActions" anchor="last"/>
+        </group>
+        <action id="TerminalNewPredefinedSession"
+                class="com.github.nordcoderd.ijrex.idea.RexTerminalNewPredefinedSessionAction"
+                icon="AllIcons.Toolbar.Expand"
+                overrides="true"/>
+    </actions>
 </idea-plugin>
