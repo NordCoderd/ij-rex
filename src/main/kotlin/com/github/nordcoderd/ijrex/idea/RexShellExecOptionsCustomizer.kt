@@ -6,7 +6,6 @@ import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.platform.eel.provider.LocalEelDescriptor
 import com.intellij.platform.eel.provider.asNioPath
 import org.jetbrains.plugins.terminal.startup.MutableShellExecOptions
-import org.jetbrains.plugins.terminal.startup.ShellExecCommandImpl
 import org.jetbrains.plugins.terminal.startup.ShellExecOptionsCustomizer
 import java.nio.file.Path
 
@@ -26,7 +25,8 @@ class RexShellExecOptionsCustomizer(
             project?.let {
                 RexProjectSessionService.getInstance(it).claimOrCreateWindow(socket, cwd, label, launch)
             }
-        }
+        },
+    private val launcher: RexShellExecLauncher = RexShellExecLauncher()
 ) : ShellExecOptionsCustomizer {
 
     @Suppress("unused")
@@ -65,6 +65,9 @@ class RexShellExecOptionsCustomizer(
         val socketPath = resolveSocket()
         if (!isSocketReachable(socketPath)) return false
 
+        val explicitCommand = RexBridgeCommandBuilder.extractExplicitCommand(originalCommand)
+        val interceptKind = launcher.determineInterceptKind(options, explicitCommand) ?: return false
+
         val workingDir = runCatching { options.workingDirectory.asNioPath().toString() }
             .getOrElse { options.workingDirectory.toString() }
         val sessionLabel = RexSessionNameFormatter.formatSessionLabel(sessionPrefix(), projectBasePath, projectName)
@@ -74,7 +77,6 @@ class RexShellExecOptionsCustomizer(
         } else {
             RexTabTitleResolver.nextTabTitle(existingTitles, workingDir, projectBasePath)
         }
-        val explicitCommand = RexBridgeCommandBuilder.extractExplicitCommand(originalCommand)
         // Avoid sending both options.shell and options.command when an explicit argv command is already being run
         val explicitShell = if (explicitCommand == null) {
             options.envs[ENV_EXPLICIT_SHELL]?.trim()?.takeIf { it.isNotEmpty() }
@@ -82,10 +84,13 @@ class RexShellExecOptionsCustomizer(
             null
         }
         val ideaZshDir = options.envs["JETBRAINS_INTELLIJ_ZSH_DIR"]
-        if (ideaZshDir != null && options.envs["ZDOTDIR"] == "$ideaZshDir/zdotdir") {
+        val originalZdotdir = if (ideaZshDir != null && options.envs["ZDOTDIR"] == "$ideaZshDir/zdotdir") {
             // Rex launches its own shell without IntelliJ's startup scripts.
-            val originalZdotdir = options.envs["JETBRAINS_INTELLIJ_ORIGINAL_ZDOTDIR"]?.takeIf(String::isNotEmpty)
-            options.setEnvironmentVariable("ZDOTDIR", originalZdotdir)
+            val orig = options.envs["JETBRAINS_INTELLIJ_ORIGINAL_ZDOTDIR"]?.takeIf(String::isNotEmpty)
+            options.setEnvironmentVariable("ZDOTDIR", orig)
+            orig
+        } else {
+            options.envs["ZDOTDIR"]?.takeIf(String::isNotEmpty)
         }
         val forwardedEnv = extractForwardedEnv(options.envs, parentEnvProvider())
         val launch = RexLaunchOptions(
@@ -128,8 +133,14 @@ class RexShellExecOptionsCustomizer(
             }
         }
 
-        options.setExecCommand(ShellExecCommandImpl(bridgeCommand))
+        launcher.installLaunch(
+            kind = interceptKind,
+            options = options,
+            bridgeCommand = bridgeCommand,
+            originalZdotdir = originalZdotdir
+        )
         options.setEnvironmentVariable("IJ_REX_BRIDGE", "1")
+        options.setEnvironmentVariable(ENV_PID_FILE, pidFile.toString())
         options.setEnvironmentVariable(RexTabTitleResolver.ENV_TAB_TITLE, effectiveTitle)
         return true
     }
@@ -138,6 +149,7 @@ class RexShellExecOptionsCustomizer(
         const val ENV_EXPLICIT_SHELL = "IJ_REX_EXPLICIT_SHELL"
         const val ENV_EXPLICIT_TAB_TITLE = "IJ_REX_EXPLICIT_TAB_TITLE"
         const val ENV_FORWARD_ENV_KEYS = "IJ_REX_FORWARD_ENV_KEYS"
+        const val ENV_PID_FILE = "IJ_REX_PID_FILE"
 
         private val EXCLUDED_ENV_EXACT = setOf(
             "TERM",

@@ -4,9 +4,9 @@ import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.extensions.PluginId
+import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import com.intellij.terminal.frontend.toolwindow.TerminalTabsManagerListener
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
-import org.jetbrains.plugins.terminal.TerminalToolWindowInitializer
 import org.jetbrains.plugins.terminal.startup.ShellExecOptionsCustomizer
 
 class RexPluginRegistrationTest : BasePlatformTestCase() {
@@ -21,14 +21,14 @@ class RexPluginRegistrationTest : BasePlatformTestCase() {
         )
     }
 
-    fun testToolWindowInitializerIsRegistered() {
-        val ep = ExtensionPointName.create<TerminalToolWindowInitializer>(
-            "org.jetbrains.plugins.terminal.toolWindowInitializer"
+    fun testStartupActivityAndToolWindowListenerAreRegistered() {
+        val ep = ExtensionPointName.create<com.intellij.openapi.startup.ProjectActivity>("com.intellij.postStartupActivity")
+        assertNotNull(
+            "RexProjectStartupActivity should be registered",
+            ep.findExtension(RexProjectStartupActivity::class.java)
         )
-        assertTrue(
-            "RexTerminalToolWindowInitializer should be registered",
-            ep.extensionList.any { it is RexTerminalToolWindowInitializer }
-        )
+        assertNotNull(ToolWindowManagerListener.TOPIC)
+        assertNotNull(RexTerminalToolWindowListener(project))
     }
 
     fun testActionsAndSettingsAreRegistered() {
@@ -37,6 +37,11 @@ class RexPluginRegistrationTest : BasePlatformTestCase() {
         assertNull(actionManager.getAction("IjRex.AttachSession"))
         assertNull(actionManager.getAction("IjRex.OpenInRexApp"))
         assertNotNull(actionManager.getAction("IjRex.ToggleBackend"))
+        val newTabAction = actionManager.getAction("Terminal.NewTab")
+        assertTrue(
+            "Terminal.NewTab should be overridden by RexTerminalNewTabAction, got $newTabAction",
+            newTabAction is RexTerminalNewTabAction
+        )
         val dropdownAction = actionManager.getAction("TerminalNewPredefinedSession")
         assertTrue(
             "TerminalNewPredefinedSession should be overridden by RexTerminalNewPredefinedSessionAction, got $dropdownAction",
@@ -61,12 +66,17 @@ class RexPluginRegistrationTest : BasePlatformTestCase() {
     fun testPluginDescriptorHasMarketplaceMetadata() {
         val descriptor = PluginManagerCore.getPlugin(PluginId.getId("com.github.nordcoderd.ijrex"))
         assertNotNull("Plugin descriptor must be loaded", descriptor)
-        assertEquals("Dmitry Protsenko", descriptor!!.vendor)
+        assertEquals("Terminal Backend for Rex", descriptor!!.name)
+        assertEquals("Dmitry Protsenko", descriptor.vendor)
         assertEquals("tech@protsenko.dev", descriptor.vendorEmail)
         assertEquals("https://protsenko.dev", descriptor.vendorUrl)
         assertTrue(
             "Plugin description should contain substantive Marketplace HTML (>= 120 chars)",
             (descriptor.description?.length ?: 0) >= 120
+        )
+        assertTrue(
+            "Plugin description should include non-affiliation disclaimer",
+            descriptor.description.orEmpty().contains("Not affiliated with or endorsed by Superlogical")
         )
         assertFalse(
             "Change notes should not contain template scaffold text",

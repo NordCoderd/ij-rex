@@ -1,11 +1,18 @@
 import org.jetbrains.changelog.markdownToHTML
 import org.jetbrains.changelog.tasks.PatchChangelogTask
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
+import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
 
 plugins {
     id("org.jetbrains.kotlin.jvm")
     id("org.jetbrains.intellij.platform")
     id("org.jetbrains.changelog")
+}
+
+kotlin {
+    compilerOptions {
+        jvmDefault.set(JvmDefaultMode.NO_COMPATIBILITY)
+    }
 }
 
 tasks.named<PatchChangelogTask>("patchChangelog") {

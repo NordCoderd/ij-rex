@@ -15,6 +15,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectCloseListener
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.terminal.TerminalTitle
 import com.intellij.terminal.TerminalTitleListener
@@ -25,7 +26,8 @@ import com.intellij.ui.content.ContentManager
 import com.intellij.ui.content.ContentManagerEvent
 import com.intellij.ui.content.ContentManagerListener
 import com.intellij.util.concurrency.AppExecutorUtil
-import org.jetbrains.plugins.terminal.TerminalTabCloseListener
+import org.jetbrains.plugins.terminal.TerminalProjectOptionsProvider
+import org.jetbrains.plugins.terminal.TerminalToolWindowManager
 import java.nio.file.Path
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -39,8 +41,10 @@ class RexProjectSessionService(
 
     private val windowTabs = ConcurrentHashMap<String, TerminalToolWindowTab>()
     private val windowPidInfo = ConcurrentHashMap<String, Pair<Path?, Long?>>()
+    private val trackedDisposables = ConcurrentHashMap.newKeySet<Disposable>()
     private val observedManagers = Collections.synchronizedSet(Collections.newSetFromMap(IdentityHashMap<ContentManager, Boolean>()))
     private val watcherStarted = AtomicBoolean(false)
+    private val terminalSetupInstalled = AtomicBoolean(false)
     private val shuttingDown = AtomicBoolean(false)
     private val reorderingLocally = AtomicBoolean(false)
     private val sessionOpExecutor = AppExecutorUtil.createBoundedApplicationPoolExecutor("ij-rex-session-ops", 1)
@@ -69,6 +73,10 @@ class RexProjectSessionService(
     init {
         val appBus = ApplicationManager.getApplication().messageBus.connect(this)
         appBus.subscribe(AppLifecycleListener.TOPIC, object : AppLifecycleListener {
+            override fun appClosing() {
+                shuttingDown.set(true)
+            }
+
             override fun appWillBeClosed(isRestart: Boolean) {
                 shuttingDown.set(true)
             }
@@ -79,6 +87,10 @@ class RexProjectSessionService(
             }
 
             override fun projectClosing(project: Project) {
+                if (project == this@RexProjectSessionService.project) shuttingDown.set(true)
+            }
+
+            override fun projectClosed(project: Project) {
                 if (project == this@RexProjectSessionService.project) shuttingDown.set(true)
             }
         })
@@ -120,6 +132,125 @@ class RexProjectSessionService(
                 client.listSessions()
             }
         }.getOrNull()
+    }
+
+    fun initializeTerminalToolWindow(toolWindow: ToolWindow) {
+        if (project.isDisposed) return
+        ensureStartedAndRestore()
+        updateToolWindowCaption()
+        if (terminalSetupInstalled.compareAndSet(false, true)) {
+            TerminalToolWindowManager.getInstance(project).addNewTerminalSetupHandler({ widget ->
+                val command = widget.shellCommand ?: return@addNewTerminalSetupHandler
+                val existing = toolWindow.contentManagerIfCreated
+                    ?.contents
+                    ?.mapNotNull { it.displayName?.takeIf(String::isNotBlank) }
+                    ?: emptyList()
+                val title = RexTabTitleResolver.resolveTitleFromLaunch(command, emptyMap(), existing)
+                    ?: return@addNewTerminalSetupHandler
+                RexTabTitleResolver.applyToTerminalTitle(widget.terminalTitle, title)
+            }, this)
+        }
+    }
+
+    fun openNewTab(
+        contentManager: ContentManager? = null,
+        explicitShell: String? = null,
+        explicitTabTitle: String? = null,
+        fallbackCommand: List<String>? = null
+    ) {
+        if (project.isDisposed) return
+        val existingTitles = readExistingTabTitles(contentManager)
+        val workingDir = runCatching {
+            TerminalProjectOptionsProvider.getInstance(project).startingDirectory?.takeIf { it.isNotBlank() }
+        }.getOrNull() ?: project.basePath
+
+        ApplicationManager.getApplication().executeOnPooledThread {
+            if (project.isDisposed) return@executeOnPooledThread
+
+            val settings = RexSettings.getInstance()
+            val socketPath = resolveSocketPath()
+            if (!settings.enabled || !RexSocketLocator.isSocketReachable(socketPath)) {
+                ApplicationManager.getApplication().invokeLater {
+                    if (project.isDisposed) return@invokeLater
+                    val builder = TerminalToolWindowTabsManager.getInstance(project)
+                        .createTabBuilder()
+                        .requestFocus(true)
+                    if (fallbackCommand != null) {
+                        builder.shellCommand(fallbackCommand)
+                    }
+                    if (!explicitTabTitle.isNullOrBlank()) {
+                        builder.tabName(explicitTabTitle)
+                    }
+                    if (contentManager != null) {
+                        builder.contentManager(contentManager)
+                    }
+                    builder.createTab()
+                }
+                return@executeOnPooledThread
+            }
+
+            val tabTitle = if (!explicitTabTitle.isNullOrBlank()) {
+                RexTabTitleResolver.deduplicateTitle(explicitTabTitle, existingTitles)
+            } else {
+                RexTabTitleResolver.nextTabTitle(existingTitles, workingDir, project.basePath)
+            }
+            val launch = RexLaunchOptions(shell = explicitShell?.trim()?.takeIf { it.isNotEmpty() })
+            val pidFile = RexBridgeCommandBuilder.createTempPidFile()
+            val binding = claimOrCreateWindow(socketPath, workingDir, tabTitle, launch)
+
+            val effectiveTitle: String
+            val bridgeCommand: List<String>
+            val envVars = linkedMapOf(
+                "IJ_REX_BRIDGE" to "1",
+                RexShellExecOptionsCustomizer.ENV_PID_FILE to pidFile.toString()
+            )
+
+            if (binding != null) {
+                effectiveTitle = binding.label.ifBlank { tabTitle }
+                bridgeCommand = RexBridgeCommandBuilder.buildAttachCommand(
+                    javaExecutable = RexBridgeCommandBuilder.resolveRuntimeJavaExecutable(),
+                    classpath = RexBridgeCommandBuilder.resolveRuntimeClasspath(),
+                    socketPath = socketPath,
+                    sessionId = binding.sessionId,
+                    blockId = binding.blockId,
+                    pidFile = pidFile
+                )
+                envVars[ENV_WINDOW_ID] = binding.windowId
+            } else {
+                effectiveTitle = tabTitle
+                bridgeCommand = RexBridgeCommandBuilder.buildNewTabCommand(
+                    javaExecutable = RexBridgeCommandBuilder.resolveRuntimeJavaExecutable(),
+                    classpath = RexBridgeCommandBuilder.resolveRuntimeClasspath(),
+                    socketPath = socketPath,
+                    sessionLabel = targetSessionLabel,
+                    workingDirectory = workingDir,
+                    windowLabel = tabTitle,
+                    explicitCommand = null,
+                    pidFile = pidFile,
+                    shell = launch.shell
+                )
+            }
+            envVars[RexTabTitleResolver.ENV_TAB_TITLE] = effectiveTitle
+
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed) return@invokeLater
+                val builder = TerminalToolWindowTabsManager.getInstance(project)
+                    .createTabBuilder()
+                    .workingDirectory(workingDir)
+                    .tabName(effectiveTitle)
+                    .shellCommand(bridgeCommand)
+                    .envVariables(envVars)
+                    .requestFocus(true)
+                if (contentManager != null) {
+                    builder.contentManager(contentManager)
+                }
+                val tab = builder.createTab()
+                if (binding != null) {
+                    registerIdeaTab(binding.windowId, tab, pidFile = pidFile)
+                }
+                RexTabTitleResolver.applyToTerminalTitle(tab.view.title, effectiveTitle)
+            }
+        }
     }
 
     fun createAndSwitchSession(label: String) {
@@ -230,6 +361,8 @@ class RexProjectSessionService(
         }
         if (previousTab !== tab) {
             tab.content.manager?.let { ensureContentManagerListener(it) }
+            val tabDisposable = Disposer.newDisposable("ij-rex-tab-$windowId")
+            trackDisposable(tabDisposable)
             tab.view.title.addTitleListener(
                 object : TerminalTitleListener {
                     override fun onTitleChanged(terminalTitle: TerminalTitle) {
@@ -240,20 +373,29 @@ class RexProjectSessionService(
                         }
                     }
                 },
-                tab.content
+                tabDisposable
             )
-            Disposer.register(tab.content) {
+            Disposer.register(tab.content, tabDisposable)
+            Disposer.register(tabDisposable) {
+                trackedDisposables.remove(tabDisposable)
                 // Only treat as a user-initiated close if this exact tab is still the active mapping
                 // (prevents detached tabs from a session switch from closing windows on Rex Server)
                 val wasActiveTab = windowTabs.remove(windowId, tab)
                 if (!wasActiveTab) return@register
                 windowPidInfo.remove(windowId)
                 val app = ApplicationManager.getApplication()
-                val isClosing = shuttingDown.get() || project.isDisposed || app.isDisposed || app.isExitInProgress
+                val isClosing = shuttingDown.get() || project.isDisposed || app.isDisposed
                 engine.onIdeaTabClosed(windowId, isShuttingDown = isClosing) { sid, wid ->
                     runOnBoundSession("ij-rex-close", sid) { it.closeWindow(sid, wid) }
                 }
             }
+        }
+    }
+
+    internal fun trackDisposable(disposable: Disposable) {
+        trackedDisposables.add(disposable)
+        Disposer.register(disposable) {
+            trackedDisposables.remove(disposable)
         }
     }
 
@@ -289,6 +431,7 @@ class RexProjectSessionService(
                     mapOf(
                         "IJ_REX_BRIDGE" to "1",
                         RexTabTitleResolver.ENV_TAB_TITLE to title,
+                        RexShellExecOptionsCustomizer.ENV_PID_FILE to pidFile.toString(),
                         ENV_WINDOW_ID to windowId
                     )
                 )
@@ -325,7 +468,7 @@ class RexProjectSessionService(
             try {
                 desiredContents.forEachIndexed { targetIndex, content ->
                     if (cm.getIndexOfContent(content) != targetIndex) {
-                        TerminalTabCloseListener.executeContentOperationSilently(content) {
+                        executeContentOperationSilently(content) {
                             cm.removeContent(content, false)
                             cm.addContent(content, targetIndex.coerceAtMost(cm.contentCount))
                         }
@@ -423,6 +566,13 @@ class RexProjectSessionService(
         }
     }
 
+    private fun readExistingTabTitles(contentManager: ContentManager?): Collection<String> {
+        val cm = contentManager
+            ?: ToolWindowManager.getInstance(project).getToolWindow("Terminal")?.contentManagerIfCreated
+            ?: return emptyList()
+        return cm.contents.mapNotNull { it.displayName?.takeIf(String::isNotBlank) }
+    }
+
     private fun findWindowIdForContent(content: Content): String? =
         windowTabs.entries.firstOrNull { it.value.content === content }?.key
 
@@ -439,6 +589,19 @@ class RexProjectSessionService(
             observedManagers.clear()
         }
         windowTabs.clear()
+        windowPidInfo.clear()
+        val toDispose = trackedDisposables.toList()
+        trackedDisposables.clear()
+        toDispose.forEach { runCatching { Disposer.dispose(it) } }
+        if (!project.isDisposed) {
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed) return@invokeLater
+                val toolWindow = ToolWindowManager.getInstance(project).getToolWindow("Terminal") ?: return@invokeLater
+                if (toolWindow.stripeTitle == RexToolWindowCaption.REX_CAPTION) {
+                    toolWindow.stripeTitle = RexToolWindowCaption.DEFAULT_CAPTION
+                }
+            }
+        }
     }
 
     companion object {
@@ -447,5 +610,14 @@ class RexProjectSessionService(
 
         fun getInstance(project: Project): RexProjectSessionService =
             project.getService(RexProjectSessionService::class.java)
+
+        internal inline fun executeContentOperationSilently(content: Content, operation: () -> Unit) {
+            content.putUserData(Content.TEMPORARY_REMOVED_KEY, true)
+            try {
+                operation()
+            } finally {
+                content.putUserData(Content.TEMPORARY_REMOVED_KEY, null)
+            }
+        }
     }
 }

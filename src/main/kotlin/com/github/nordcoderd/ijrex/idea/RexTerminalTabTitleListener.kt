@@ -23,6 +23,9 @@ class RexTerminalTabTitleListener(
         tab.view.coroutineScope.launch {
             val startup = runCatching { tab.view.startupOptionsDeferred.await() }.getOrNull() ?: return@launch
             val pidFile = RexBridgeCommandBuilder.extractPidFile(startup.shellCommand)
+                ?: startup.envVariables[RexShellExecOptionsCustomizer.ENV_PID_FILE]
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let(Path::of)
             val fallbackPid = startup.pid
             val sessionService = RexProjectSessionService.getInstance(project)
             val windowId = startup.envVariables[RexProjectSessionService.ENV_WINDOW_ID]
@@ -52,12 +55,17 @@ class RexTerminalTabTitleListener(
                     sessionService.registerIdeaTab(windowId, tab, pidFile = pidFile, fallbackPid = fallbackPid)
                 }
 
-                installFocusSyncOnEdt(tab, pidFile, fallbackPid)
+                installFocusSyncOnEdt(sessionService, tab, pidFile, fallbackPid)
             }
         }
     }
 
-    private fun installFocusSyncOnEdt(tab: TerminalToolWindowTab, pidFile: Path?, fallbackPid: Long?) {
+    private fun installFocusSyncOnEdt(
+        sessionService: RexProjectSessionService,
+        tab: TerminalToolWindowTab,
+        pidFile: Path?,
+        fallbackPid: Long?
+    ) {
         val os = System.getProperty("os.name").orEmpty().lowercase()
         if (!os.contains("mac") && !os.contains("linux")) return
 
@@ -70,6 +78,10 @@ class RexTerminalTabTitleListener(
             }
         }
 
+        val syncDisposable = Disposer.newDisposable("ij-rex-focus-sync")
+        sessionService.trackDisposable(syncDisposable)
+        Disposer.register(tab.content, syncDisposable)
+
         // 1. Focus inside IDEA (editor -> terminal click)
         val targetComponent = tab.view.preferredFocusableComponent
         val focusListener = object : FocusAdapter() {
@@ -78,7 +90,7 @@ class RexTerminalTabTitleListener(
         targetComponent.addFocusListener(focusListener)
 
         // 2. Switching back to IDEA from another macOS app (e.g. Rex.app via Cmd+Tab)
-        val busConnection = ApplicationManager.getApplication().messageBus.connect(tab.content)
+        val busConnection = ApplicationManager.getApplication().messageBus.connect(syncDisposable)
         busConnection.subscribe(ApplicationActivationListener.TOPIC, object : ApplicationActivationListener {
             override fun applicationActivated(ideFrame: IdeFrame) {
                 if (ideFrame.project == project && tab.content.manager?.selectedContent == tab.content) {
@@ -98,7 +110,7 @@ class RexTerminalTabTitleListener(
         }
         contentManager?.addContentManagerListener(tabSelectionListener)
 
-        Disposer.register(tab.content) {
+        Disposer.register(syncDisposable) {
             targetComponent.removeFocusListener(focusListener)
             contentManager?.removeContentManagerListener(tabSelectionListener)
         }

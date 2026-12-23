@@ -1,10 +1,10 @@
-# ij-rex
+# Terminal Backend for Rex (`ij-rex`)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 
 <!-- Plugin description -->
-**ij-rex** replaces IntelliJ IDEA's built-in terminal backend with [Rex](https://superlogical.com), keeping your terminal sessions persistent across IDE restarts and live-synced with **Rex.app**.
+**Terminal Backend for Rex** replaces IntelliJ IDEA's built-in terminal backend with [Rex](https://superlogical.com) by Superlogical, keeping your terminal sessions persistent across IDE restarts and live-synced with **Rex.app**.
 
 ### Key Features
 
@@ -22,6 +22,8 @@
 - Local **[Rex Server](https://superlogical.com)** running on your machine.
   - **macOS**: Primary target (auto-discovers `~/Library/Application Support/rex/server.sock` and integrates with `Rex.app`).
   - **Linux**: Supported via `REX_SERVER`, `$XDG_RUNTIME_DIR/rex/server.sock`, or `~/.local/state/rex/server.sock`.
+
+*Unofficial community plugin. Not affiliated with or endorsed by Superlogical, Inc.*
 <!-- Plugin description end -->
 
 ## Usage

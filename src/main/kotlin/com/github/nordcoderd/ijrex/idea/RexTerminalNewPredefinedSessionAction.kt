@@ -4,23 +4,22 @@ import com.github.nordcoderd.ijrex.RexBundle
 import com.github.nordcoderd.ijrex.protocol.RexSessionSummary
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionPromoter
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.PlatformDataKeys
 import com.intellij.openapi.actionSystem.Separator
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.DumbAwareAction
-import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.ui.popup.util.PopupUtil
-import com.intellij.terminal.frontend.toolwindow.TerminalToolWindowTabsManager
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.util.ui.EmptyIcon
-import kotlinx.coroutines.runBlocking
-import org.jetbrains.plugins.terminal.shellDetection.TerminalShellsDetectionService
+import org.jetbrains.plugins.terminal.TerminalToolWindowManager
 import org.jetbrains.plugins.terminal.ui.OpenPredefinedTerminalActionProvider
 import java.awt.Point
 
@@ -68,6 +67,28 @@ object RexSessionDropdownBuilder {
     }
 }
 
+class RexTerminalNewTabAction : DumbAwareAction(
+    RexBundle.message("rex.action.newTab.text"),
+    RexBundle.message("rex.action.newTab.description"),
+    AllIcons.General.Add
+), ActionPromoter {
+
+    override fun promote(actions: List<AnAction>, context: DataContext): List<AnAction> = listOf(this)
+
+    override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
+
+    override fun update(e: AnActionEvent) {
+        val toolWindow = e.getData(PlatformDataKeys.TOOL_WINDOW)
+        e.presentation.isEnabled = e.project != null && TerminalToolWindowManager.isTerminalToolWindow(toolWindow)
+    }
+
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project ?: return
+        val contentManager = e.getData(PlatformDataKeys.TOOL_WINDOW_CONTENT_MANAGER)
+        RexProjectSessionService.getInstance(project).openNewTab(contentManager = contentManager)
+    }
+}
+
 class RexTerminalNewPredefinedSessionAction : DumbAwareAction() {
 
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
@@ -100,7 +121,7 @@ class RexTerminalNewPredefinedSessionAction : DumbAwareAction() {
                 }
             }
 
-            val shellActions = detectShellActions(project)
+            val shellActions = detectShellActions()
             val customActions = runCatching {
                 OpenPredefinedTerminalActionProvider.collectAll(project)
             }.getOrDefault(emptyList())
@@ -141,12 +162,8 @@ class RexTerminalNewPredefinedSessionAction : DumbAwareAction() {
         }
     }
 
-    private fun detectShellActions(project: Project): List<AnAction> {
-        val result = runCatching {
-            runBlocking { TerminalShellsDetectionService.detectShells(project) }
-        }.getOrNull() ?: return emptyList()
-
-        val allShells = result.environments.flatMap { it.shells }
+    private fun detectShellActions(): List<AnAction> {
+        val allShells = RexLocalShellDetector.detectLocalShells()
         val byName = allShells.groupBy { it.name }
         return byName.flatMap { (_, infos) ->
             if (infos.size > 1) {
@@ -258,20 +275,12 @@ class RexTerminalNewPredefinedSessionAction : DumbAwareAction() {
         override fun actionPerformed(e: AnActionEvent) {
             val project = e.project ?: return
             val contentManager = e.getData(PlatformDataKeys.TOOL_WINDOW_CONTENT_MANAGER)
-            val builder = TerminalToolWindowTabsManager.getInstance(project)
-                .createTabBuilder()
-                .shellCommand(listOf(shellPath) + shellOptions)
-                .envVariables(
-                    mapOf(
-                        RexShellExecOptionsCustomizer.ENV_EXPLICIT_SHELL to shellPath,
-                        RexShellExecOptionsCustomizer.ENV_EXPLICIT_TAB_TITLE to presentableName
-                    )
-                )
-                .tabName(presentableName)
-            if (contentManager != null) {
-                builder.contentManager(contentManager)
-            }
-            builder.createTab()
+            RexProjectSessionService.getInstance(project).openNewTab(
+                contentManager = contentManager,
+                explicitShell = shellPath,
+                explicitTabTitle = presentableName,
+                fallbackCommand = listOf(shellPath) + shellOptions
+            )
         }
     }
 }
