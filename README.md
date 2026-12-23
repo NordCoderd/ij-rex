@@ -1,11 +1,11 @@
 # ij-rex
 
-[![Build](https://github.com/NordCoderd/ij-rex/actions/workflows/build.yml/badge.svg)](https://github.com/NordCoderd/ij-rex/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[Release notes for 1.0.0](CHANGELOG.md#100)
 
 <!-- Plugin description -->
+> Important note: plugin is under active (or not) development and was tested on macOS only. If you find a bug, ~~accept it as inevitable~~, open a GitHub issue, or better yet, submit a PR.
+
 **ij-rex** replaces IntelliJ IDEA's built-in terminal backend with [Rex](https://superlogical.com), keeping your terminal sessions persistent across IDE restarts and live-synced with **Rex.app**.
 
 ### Key Features
