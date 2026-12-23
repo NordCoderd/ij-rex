@@ -4,11 +4,11 @@
 
 
 <!-- Plugin description -->
-> Important note: plugin is under active (or not) development and was tested on macOS only. If you find a bug, ~~accept it as inevitable~~, open a GitHub issue, or better yet, submit a PR.
-
 **ij-rex** replaces IntelliJ IDEA's built-in terminal backend with [Rex](https://superlogical.com), keeping your terminal sessions persistent across IDE restarts and live-synced with **Rex.app**.
 
 ### Key Features
+
+> Important note: plugin is under active (or not) development, using experimental IDEA API and was tested on macOS only. Bugs are expected, GitHub issues or PRs are welcome.
 
 - **Local terminal backend.** New terminal tabs use Rex Server when it is reachable and fall back to your regular shell when it is unavailable. Shell choices in the Terminal dropdown and eligible per-tab environment overrides are passed to Rex.
 - **Persistent project sessions.** Closing a project or restarting the IDE keeps its shells running in Rex. Reopen the project to restore its tabs.
