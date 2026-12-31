@@ -2,9 +2,15 @@
 
 # ij-rex Changelog
 
-## [Unreleased]
+## [1.1.0] - 2026-12-31
 
-## [1.0.0]
+### Fixed
+
+- Prevent duplicate terminal tabs when Rex updates arrive during tab creation or session switching.
+- Keep the local shell when the plugin cannot bind a Rex window.
+- Show the terminal application title for unnamed Rex windows with a generic shell label.
+
+## [1.0.3] - 2026-12-24
 
 ### Added
 

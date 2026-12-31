@@ -52,7 +52,7 @@ class RexTerminalTabTitleListener(
                 RexTabTitleResolver.applyToTerminalTitle(tab.view.title, rexTitle)
 
                 if (windowId != null) {
-                    sessionService.registerIdeaTab(windowId, tab, pidFile = pidFile, fallbackPid = fallbackPid)
+                    if (!sessionService.registerIdeaTab(windowId, tab, pidFile, fallbackPid)) return@invokeLater
                 }
 
                 installFocusSyncOnEdt(sessionService, tab, pidFile, fallbackPid)

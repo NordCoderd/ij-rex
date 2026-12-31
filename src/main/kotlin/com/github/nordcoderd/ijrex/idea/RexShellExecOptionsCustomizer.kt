@@ -13,7 +13,6 @@ class RexShellExecOptionsCustomizer(
     private val isEnabled: () -> Boolean,
     private val resolveSocket: () -> Path,
     private val isSocketReachable: (Path) -> Boolean,
-    private val sessionPrefix: () -> String,
     private val javaExecutableProvider: () -> String,
     private val classpathProvider: () -> String,
     private val existingTabTitlesProvider: (Project?) -> Collection<String> = { project ->
@@ -34,14 +33,12 @@ class RexShellExecOptionsCustomizer(
         isEnabled = { RexSettings.getInstance().enabled },
         resolveSocket = { RexSocketLocator.resolveSocketPath(RexSettings.getInstance().customSocketPath) },
         isSocketReachable = { RexSocketLocator.isSocketReachable(it) },
-        sessionPrefix = { RexSettings.getInstance().sessionPrefix },
         javaExecutableProvider = { RexBridgeCommandBuilder.resolveRuntimeJavaExecutable() },
         classpathProvider = { RexBridgeCommandBuilder.resolveRuntimeClasspath() }
     )
 
     override fun customizeExecOptions(project: Project, shellExecOptions: MutableShellExecOptions) {
         applyCustomization(
-            projectName = project.name,
             options = shellExecOptions,
             projectBasePath = project.basePath,
             existingTitles = existingTabTitlesProvider(project),
@@ -50,7 +47,6 @@ class RexShellExecOptionsCustomizer(
     }
 
     internal fun applyCustomization(
-        projectName: String,
         options: MutableShellExecOptions,
         projectBasePath: String? = null,
         existingTitles: Collection<String> = emptyList(),
@@ -70,7 +66,6 @@ class RexShellExecOptionsCustomizer(
 
         val workingDir = runCatching { options.workingDirectory.asNioPath().toString() }
             .getOrElse { options.workingDirectory.toString() }
-        val sessionLabel = RexSessionNameFormatter.formatSessionLabel(sessionPrefix(), projectBasePath, projectName)
         val explicitTabTitle = options.envs[ENV_EXPLICIT_TAB_TITLE]?.trim()?.takeIf { it.isNotEmpty() }
         val tabTitle = if (explicitTabTitle != null) {
             RexTabTitleResolver.deduplicateTitle(explicitTabTitle, existingTitles)
@@ -84,60 +79,34 @@ class RexShellExecOptionsCustomizer(
             null
         }
         val ideaZshDir = options.envs["JETBRAINS_INTELLIJ_ZSH_DIR"]
-        val originalZdotdir = if (ideaZshDir != null && options.envs["ZDOTDIR"] == "$ideaZshDir/zdotdir") {
-            // Rex launches its own shell without IntelliJ's startup scripts.
-            val orig = options.envs["JETBRAINS_INTELLIJ_ORIGINAL_ZDOTDIR"]?.takeIf(String::isNotEmpty)
-            options.setEnvironmentVariable("ZDOTDIR", orig)
-            orig
-        } else {
-            options.envs["ZDOTDIR"]?.takeIf(String::isNotEmpty)
+        val shellEnv = options.envs.toMutableMap()
+        if (ideaZshDir != null && shellEnv["ZDOTDIR"] == "$ideaZshDir/zdotdir") {
+            val original = shellEnv["JETBRAINS_INTELLIJ_ORIGINAL_ZDOTDIR"]?.takeIf(String::isNotEmpty)
+            if (original == null) shellEnv.remove("ZDOTDIR") else shellEnv["ZDOTDIR"] = original
         }
-        val forwardedEnv = extractForwardedEnv(options.envs, parentEnvProvider())
+        val forwardedEnv = extractForwardedEnv(shellEnv, parentEnvProvider())
         val launch = RexLaunchOptions(
             command = explicitCommand,
             shell = explicitShell,
             env = forwardedEnv
         )
+        val binding = windowBinder(project, socketPath, workingDir, tabTitle, launch) ?: return false
         val pidFile = RexBridgeCommandBuilder.createTempPidFile()
-
-        val binding = windowBinder(project, socketPath, workingDir, tabTitle, launch)
-        val effectiveTitle: String
-        val bridgeCommand: List<String>
-
-        if (binding != null) {
-            effectiveTitle = binding.label.ifBlank { tabTitle }
-            bridgeCommand = RexBridgeCommandBuilder.buildAttachCommand(
-                javaExecutable = javaExecutableProvider(),
-                classpath = classpathProvider(),
-                socketPath = socketPath,
-                sessionId = binding.sessionId,
-                blockId = binding.blockId,
-                pidFile = pidFile
-            )
-            options.setEnvironmentVariable(RexProjectSessionService.ENV_WINDOW_ID, binding.windowId)
-        } else {
-            effectiveTitle = tabTitle
-            bridgeCommand = RexBridgeCommandBuilder.buildNewTabCommand(
-                javaExecutable = javaExecutableProvider(),
-                classpath = classpathProvider(),
-                socketPath = socketPath,
-                sessionLabel = sessionLabel,
-                workingDirectory = workingDir,
-                windowLabel = tabTitle,
-                explicitCommand = launch.command,
-                pidFile = pidFile,
-                shell = launch.shell
-            )
-            if (forwardedEnv.isNotEmpty()) {
-                options.setEnvironmentVariable(ENV_FORWARD_ENV_KEYS, forwardedEnv.keys.joinToString(","))
-            }
-        }
-
+        val effectiveTitle = binding.label.ifBlank { tabTitle }
+        val bridgeCommand = RexBridgeCommandBuilder.buildAttachCommand(
+            javaExecutable = javaExecutableProvider(),
+            classpath = classpathProvider(),
+            socketPath = socketPath,
+            sessionId = binding.sessionId,
+            blockId = binding.blockId,
+            pidFile = pidFile
+        )
+        options.setEnvironmentVariable(RexProjectSessionService.ENV_WINDOW_ID, binding.windowId)
         launcher.installLaunch(
             kind = interceptKind,
             options = options,
             bridgeCommand = bridgeCommand,
-            originalZdotdir = originalZdotdir
+            originalZdotdir = shellEnv["ZDOTDIR"]?.takeIf(String::isNotEmpty)
         )
         options.setEnvironmentVariable("IJ_REX_BRIDGE", "1")
         options.setEnvironmentVariable(ENV_PID_FILE, pidFile.toString())
@@ -148,7 +117,6 @@ class RexShellExecOptionsCustomizer(
     companion object {
         const val ENV_EXPLICIT_SHELL = "IJ_REX_EXPLICIT_SHELL"
         const val ENV_EXPLICIT_TAB_TITLE = "IJ_REX_EXPLICIT_TAB_TITLE"
-        const val ENV_FORWARD_ENV_KEYS = "IJ_REX_FORWARD_ENV_KEYS"
         const val ENV_PID_FILE = "IJ_REX_PID_FILE"
 
         private val EXCLUDED_ENV_EXACT = setOf(

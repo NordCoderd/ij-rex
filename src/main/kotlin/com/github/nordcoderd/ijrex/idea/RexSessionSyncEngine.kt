@@ -231,7 +231,7 @@ class RexSessionSyncEngine(
         targetSessionId: String,
         defaultCwd: String? = null
     ): String {
-        val view = control.attachSession(targetSessionId)
+        val view = attachForTabs(control, targetSessionId)
         val resolvedLabel = view.label.ifBlank { targetSessionId }
 
         val toOpen = mutableListOf<Triple<String, TrackedWindow, Boolean>>()
@@ -283,7 +283,7 @@ class RexSessionSyncEngine(
                 val focusWindowId = terminalWindows.firstOrNull { it.windowId == activeWindowId }?.windowId
                     ?: terminalWindows.first().windowId
                 for (win in terminalWindows) {
-                    trackedWindows[win.windowId] = win
+                    if (trackedWindows.putIfAbsent(win.windowId, win) != null) continue
                     toOpen.add(Triple(targetSessionId, win, win.windowId == focusWindowId))
                 }
             }
@@ -313,7 +313,7 @@ class RexSessionSyncEngine(
                     }
                 }
                 if (shouldSync) {
-                    reconcileView(event.sessionId, fetchView(event.sessionId))
+                    reconcileView(event.sessionId, fetchView)
                 }
             }
 
@@ -345,7 +345,7 @@ class RexSessionSyncEngine(
                     tabHost.renameTab(event.windowId, resolvedLabel)
                 }
                 if (shouldRefreshView) {
-                    reconcileView(event.sessionId, fetchView(event.sessionId))
+                    reconcileView(event.sessionId, fetchView)
                 }
             }
 
@@ -364,7 +364,7 @@ class RexSessionSyncEngine(
             is RexServerEvent.SessionViewChanged -> {
                 val isBound = synchronized(lock) { event.sessionId == boundSessionId }
                 if (!isBound) return
-                reconcileView(event.sessionId, fetchView(event.sessionId))
+                reconcileView(event.sessionId, fetchView)
             }
 
             is RexServerEvent.ActiveWindowChanged -> {
@@ -459,6 +459,26 @@ class RexSessionSyncEngine(
         trackedWindows.values.firstOrNull { it.blockId == blockId }?.windowId
     }
 
+    internal fun attachForTabs(control: RexControlSession, sessionId: String): RexSessionView {
+        val view = control.attachSession(sessionId)
+        return view.copy(windows = view.windows.map { window ->
+            val label = window.label.trim()
+            if (label.isNotEmpty() && !isGeneratedDefaultLabel("Window", window.windowId, label)) return@map window
+            val block = primaryTerminalBlock(window) ?: return@map window
+            if (block.label.isNotBlank() && block.label != "shell" &&
+                !isGeneratedDefaultLabel("Block", block.blockId, block.label)) return@map window
+
+            // Session views omit the application title. Older servers may not support the title RPC.
+            val title = try {
+                control.terminalTitle(sessionId, block.blockId)?.let(RexControlClient::sanitizeLabel)
+            } catch (_: IOException) {
+                null
+            }
+            if (title.isNullOrEmpty()) return@map window
+            window.copy(blocks = window.blocks.map { if (it === block) it.copy(label = title) else it })
+        })
+    }
+
     private fun ensureInitialDiscovery(control: RexControlSession) {
         if (initialDiscoveryDone) return
         initialDiscoveryDone = true
@@ -475,7 +495,7 @@ class RexSessionSyncEngine(
 
         updateBoundSessionId(matched.sessionId)
         updateActiveSessionLabel(matched.label.ifBlank { targetSessionLabel })
-        val view = runCatching { control.attachSession(matched.sessionId) }.getOrNull() ?: return
+        val view = runCatching { attachForTabs(control, matched.sessionId) }.getOrNull() ?: return
         lastActiveWindowId = view.activeWindowId
         for (win in view.windows) {
             val block = primaryTerminalBlock(win) ?: continue
@@ -483,8 +503,10 @@ class RexSessionSyncEngine(
         }
     }
 
-    private fun reconcileView(sessionId: String, view: RexSessionView?) {
-        if (view == null) return
+    private fun reconcileView(sessionId: String, fetchView: (String) -> RexSessionView?) {
+        // A snapshot cannot prove that a window claimed during the fetch has disappeared.
+        val beforeFetch = synchronized(lock) { trackedWindows.toMap() }
+        val view = fetchView(sessionId) ?: return
         val toOpen = mutableListOf<TrackedWindow>()
         val toRename = mutableListOf<Pair<String, String>>()
         val toClose = mutableListOf<String>()
@@ -526,7 +548,7 @@ class RexSessionSyncEngine(
 
             closingFromIdea.retainAll(currentIds)
 
-            val removedIds = trackedWindows.keys.filter { it !in currentIds }
+            val removedIds = beforeFetch.keys.filter { it !in currentIds && trackedWindows[it] === beforeFetch[it] }
             for (rid in removedIds) {
                 trackedWindows.remove(rid)
                 toClose.add(rid)

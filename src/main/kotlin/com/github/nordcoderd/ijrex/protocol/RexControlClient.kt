@@ -102,6 +102,7 @@ interface RexControlSession : Closeable {
     fun connectData(sessionId: String, blockId: String): RexDataTicket
     fun terminalWrite(sessionId: String, blockId: String, data: String): Int
     fun terminalResize(sessionId: String, blockId: String, cols: Int, rows: Int)
+    fun terminalTitle(sessionId: String, blockId: String): String? = null
     fun terminalFormatVt(sessionId: String, blockId: String): String
     fun terminalFormatMirrorVt(sessionId: String, blockId: String): String
     fun setSessionLabel(sessionId: String, label: String)
@@ -293,6 +294,14 @@ class RexControlClient private constructor(
         call("com.superlogical.terminal.resize", req)
     }
 
+    override fun terminalTitle(sessionId: String, blockId: String): String? {
+        val request = sessionRequest(sessionId).apply {
+            addProperty("block_id", blockId)
+            add("args", JsonObject())
+        }
+        return call("com.superlogical.terminal.title", request).stringOrNull("title")
+    }
+
     override fun terminalFormatVt(sessionId: String, blockId: String): String =
         terminalFormat(sessionId, blockId) {
             addProperty("extra_cursor", true)
@@ -458,7 +467,7 @@ class RexControlClient private constructor(
         fun connect(
             socketPath: Path,
             clientName: String = "ij-rex",
-            clientVersion: String = "1.0.0",
+            clientVersion: String = "1.1.0",
             onEvent: ((JsonObject) -> Unit)? = null
         ): RexControlClient {
             val ws = UnixWebSocketClient.connect(socketPath, "/api/control", SUBPROTOCOL_CONTROL)

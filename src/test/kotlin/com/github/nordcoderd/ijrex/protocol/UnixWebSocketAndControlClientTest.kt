@@ -1,5 +1,8 @@
 package com.github.nordcoderd.ijrex.protocol
 
+import com.github.nordcoderd.ijrex.idea.RexSessionSyncEngine
+import com.github.nordcoderd.ijrex.idea.RexTabHost
+import com.github.nordcoderd.ijrex.idea.RexTabTitleResolver
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import org.junit.Assert.assertEquals
@@ -81,8 +84,14 @@ class UnixWebSocketAndControlClientTest {
                                 assertEquals("1", opts["env"].asJsonObject["CUSTOM_VAR"].asString)
                                 """{"type":"response","id":"$id","seq":1,"payload":{"session_id":"session:s2","initial_windows":[{"window_id":"window:w1","block_ids":["block:b1"],"revision":1}]}}"""
                             }
+                            "com.superlogical.terminal.title" -> {
+                                assertEquals("session:s1", payload["session_id"].asString)
+                                assertEquals("block:b1", payload["block_id"].asString)
+                                assertEquals(JsonObject(), payload["args"])
+                                """{"type":"response","id":"$id","payload":{"title":"⠇ Review sample project | demo","owner":{"pid":1234,"name":"codex"}}}"""
+                            }
                             "session.attach" ->
-                                """{"type":"response","id":"$id","seq":1,"payload":{"client_id":"client:test-1","view":{"revision":1,"session_id":"${payload["session_id"].asString}","label":"idea:ij-rex","active_window_id":"window:w1","windows":[{"window_id":"window:w1","label":"shell","focused_block_id":"block:b1","layers":[{"layer_id":"layer:l1","kind":"tiled","blocks":[{"block_id":"block:b1","label":"zsh","creator_name":"com.superlogical.terminal","flavor":"com.superlogical.terminal.shell"}]}]}]}}}"""
+                                """{"type":"response","id":"$id","seq":1,"payload":{"client_id":"client:test-1","view":{"revision":1,"session_id":"${payload["session_id"].asString}","label":"idea:ij-rex","active_window_id":"window:12345678-1234-4321-8000-0000abcdef12","windows":[{"window_id":"window:12345678-1234-4321-8000-0000abcdef12","label":"Window abcdef12","focused_block_id":"block:b1","layers":[{"layer_id":"layer:l1","kind":"tiled","blocks":[{"block_id":"block:b1","label":"shell","creator_name":"com.superlogical.terminal","flavor":"com.superlogical.terminal.shell"}]}]}]}}}"""
                             "data.connect" ->
                                 """{"type":"response","id":"$id","seq":1,"payload":{"ticket":"AAECAwQFBgcICQoLDA0ODw","expires_in_ms":60000}}"""
                             "com.superlogical.terminal.write" -> {
@@ -154,6 +163,19 @@ class UnixWebSocketAndControlClientTest {
                     assertEquals("session:s2", view.sessionId)
                     assertEquals(1, view.windows.size)
                     assertEquals("block:b1", view.windows[0].blocks[0].blockId)
+
+                    val host = object : RexTabHost {
+                        override fun openAttachedTab(sessionId: String, windowId: String, blockId: String, title: String, focus: Boolean) = error("already claimed")
+                        override fun closeTab(windowId: String) = error("unexpected close")
+                        override fun renameTab(windowId: String, newTitle: String) = error("unexpected rename")
+                    }
+                    val engine = RexSessionSyncEngine("sample-session", "session:s1", host)
+                    val binding = engine.claimOrCreateWindowForIdeaTab(client, null, "Rex")
+                    val title = RexTabTitleResolver.resolveTitleFromLaunch(
+                        emptyList(), mapOf("IJ_REX_BRIDGE" to "1", "IJ_REX_TAB_TITLE" to binding.label),
+                        listOf("shell", "shell #2")
+                    )
+                    assertEquals("⠇ Review sample project | demo", title)
 
                     val ticket = client.connectData("session:s2", "block:b1")
                     assertEquals("AAECAwQFBgcICQoLDA0ODw", ticket.ticketBase64Url)

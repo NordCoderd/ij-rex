@@ -23,6 +23,25 @@ class RexShellExecOptionsCustomizerTest {
     val tempDir = TemporaryFolder()
 
     @Test
+    fun `failed binding leaves the local shell intact so the watcher cannot duplicate an untracked bridge`() {
+        val options = createExecOptions(listOf("/bin/zsh", "-l"), "/tmp", mutableMapOf(
+            "ZDOTDIR" to "/idea/zsh/zdotdir", "JETBRAINS_INTELLIJ_ZSH_DIR" to "/idea/zsh"
+        ))
+        val originalEnv = options.envs.toMap()
+        val customizer = RexShellExecOptionsCustomizer(
+            isEnabled = { true },
+            resolveSocket = { Path.of("/tmp/rex.sock") },
+            isSocketReachable = { true },
+            javaExecutableProvider = { "/jbr/bin/java" },
+            classpathProvider = { "/plugin/ij-rex.jar" },
+            windowBinder = { _, _, _, _, _ -> null },
+            launcher = RexShellExecLauncher(tempDir.newFolder().toPath())
+        )
+        assertFalse(customizer.applyCustomization(options))
+        assertEquals(originalEnv, options.envs)
+    }
+
+    @Test
     fun `intercepts default zsh startup via ZDOTDIR when enabled and server reachable`() {
         val launchDir = tempDir.newFolder("launch").toPath()
         val options = createExecOptions(
@@ -33,15 +52,15 @@ class RexShellExecOptionsCustomizerTest {
             isEnabled = { true },
             resolveSocket = { Path.of("/tmp/rex.sock") },
             isSocketReachable = { true },
-            sessionPrefix = { "ij" },
             javaExecutableProvider = { "/jbr/bin/java" },
             classpathProvider = { "/plugin/ij-rex.jar" },
-            windowBinder = { _, _, _, _, _ -> null },
+            windowBinder = { _, _, _, label, _ ->
+                RexWindowBinding("session:s1", "window:w1", "block:b1", label, false)
+            },
             launcher = RexShellExecLauncher(launchDir)
         )
 
         val rewritten = customizer.applyCustomization(
-            projectName = "ij-rex",
             options = options,
             projectBasePath = "/Users/dev/IdeaProjects/ij-rex",
             existingTitles = listOf("Rex")
@@ -57,9 +76,8 @@ class RexShellExecOptionsCustomizerTest {
         val execScript = Path.of(options.envs[RexShellExecLauncher.ENV_EXEC_FILE]!!)
         val scriptText = Files.readString(execScript)
         assertTrue(scriptText.contains(RexPtyBridgeMain::class.java.name))
-        assertTrue(scriptText.contains("'--session' 'ij:ideaprojects:ij-rex'"))
-        assertTrue(scriptText.contains("'--cwd' '/Users/dev/IdeaProjects/ij-rex'"))
-        assertTrue(scriptText.contains("'--window-label' 'Rex #2'"))
+        assertTrue(scriptText.contains("'--session-id' 'session:s1'"))
+        assertTrue(scriptText.contains("'--block-id' 'block:b1'"))
         assertTrue(scriptText.contains("unset ZDOTDIR"))
     }
 
@@ -78,7 +96,6 @@ class RexShellExecOptionsCustomizerTest {
             isEnabled = { true },
             resolveSocket = { Path.of("/tmp/rex.sock") },
             isSocketReachable = { true },
-            sessionPrefix = { "ij" },
             javaExecutableProvider = { "/jbr/bin/java" },
             classpathProvider = { "/plugin/ij-rex.jar" },
             windowBinder = { _, _, _, _, launch ->
@@ -95,7 +112,6 @@ class RexShellExecOptionsCustomizerTest {
         )
 
         val rewritten = customizer.applyCustomization(
-            projectName = "ij-rex",
             options = options,
             projectBasePath = "/Users/dev/IdeaProjects/ij-rex"
         )
@@ -118,7 +134,6 @@ class RexShellExecOptionsCustomizerTest {
             isEnabled = { true },
             resolveSocket = { Path.of("/tmp/rex.sock") },
             isSocketReachable = { true },
-            sessionPrefix = { "ij" },
             javaExecutableProvider = { "/jbr/bin/java" },
             classpathProvider = { "/plugin/ij-rex.jar" },
             windowBinder = { _, _, _, _, _ ->
@@ -134,7 +149,6 @@ class RexShellExecOptionsCustomizerTest {
         )
 
         val rewritten = customizer.applyCustomization(
-            projectName = "ij-rex",
             options = options,
             projectBasePath = "/Users/dev/IdeaProjects/ij-rex"
         )
@@ -155,12 +169,11 @@ class RexShellExecOptionsCustomizerTest {
             isEnabled = { false },
             resolveSocket = { Path.of("/tmp/rex.sock") },
             isSocketReachable = { true },
-            sessionPrefix = { "idea" },
             javaExecutableProvider = { "/jbr/bin/java" },
             classpathProvider = { "/plugin/ij-rex.jar" }
         )
 
-        val rewritten = customizer.applyCustomization("ij-rex", options)
+        val rewritten = customizer.applyCustomization(options)
 
         assertFalse(rewritten)
         assertNull(options.envs["IJ_REX_BRIDGE"])
@@ -173,12 +186,11 @@ class RexShellExecOptionsCustomizerTest {
             isEnabled = { true },
             resolveSocket = { Path.of("/tmp/missing.sock") },
             isSocketReachable = { false },
-            sessionPrefix = { "idea" },
             javaExecutableProvider = { "/jbr/bin/java" },
             classpathProvider = { "/plugin/ij-rex.jar" }
         )
 
-        val rewritten = customizer.applyCustomization("ij-rex", options)
+        val rewritten = customizer.applyCustomization(options)
 
         assertFalse(rewritten)
         assertNull(options.envs["IJ_REX_BRIDGE"])
@@ -198,12 +210,11 @@ class RexShellExecOptionsCustomizerTest {
             isEnabled = { true },
             resolveSocket = { Path.of("/tmp/rex.sock") },
             isSocketReachable = { true },
-            sessionPrefix = { "idea" },
             javaExecutableProvider = { "/jbr/bin/java" },
             classpathProvider = { "/plugin/ij-rex.jar" }
         )
 
-        val rewritten = customizer.applyCustomization("ij-rex", options)
+        val rewritten = customizer.applyCustomization(options)
 
         assertFalse(rewritten)
         assertNull(options.envs[RexShellExecLauncher.ENV_EXEC_FILE])
@@ -217,7 +228,6 @@ class RexShellExecOptionsCustomizerTest {
             isEnabled = { true },
             resolveSocket = { Path.of("/tmp/rex.sock") },
             isSocketReachable = { true },
-            sessionPrefix = { "idea" },
             javaExecutableProvider = { "/jbr/bin/java" },
             classpathProvider = { "/plugin/ij-rex.jar" },
             windowBinder = { _, _, _, _, _ ->
@@ -226,7 +236,7 @@ class RexShellExecOptionsCustomizerTest {
             }
         )
 
-        val rewritten = customizer.applyCustomization("ij-rex", options)
+        val rewritten = customizer.applyCustomization(options)
 
         assertFalse(rewritten)
         assertFalse(binderCalled)
@@ -259,7 +269,6 @@ class RexShellExecOptionsCustomizerTest {
             isEnabled = { true },
             resolveSocket = { Path.of("/tmp/rex.sock") },
             isSocketReachable = { true },
-            sessionPrefix = { "ij" },
             javaExecutableProvider = { "/jbr/bin/java" },
             classpathProvider = { "/plugin/ij-rex.jar" },
             parentEnvProvider = { mapOf("INHERITED_VAR" to "same-as-parent", "CUSTOM_FLAG" to "old") },
@@ -271,7 +280,7 @@ class RexShellExecOptionsCustomizerTest {
             launcher = RexShellExecLauncher(launchDir)
         )
 
-        assertTrue(customizer.applyCustomization("ij-rex", options, existingTitles = listOf("fish")))
+        assertTrue(customizer.applyCustomization(options, existingTitles = listOf("fish")))
         assertEquals("fish #2", capturedLabel)
         assertEquals("/opt/homebrew/bin/fish", capturedLaunch?.shell)
         assertEquals(null, capturedLaunch?.command)
@@ -295,7 +304,6 @@ class RexShellExecOptionsCustomizerTest {
             isEnabled = { true },
             resolveSocket = { Path.of("/tmp/rex.sock") },
             isSocketReachable = { true },
-            sessionPrefix = { "ij" },
             javaExecutableProvider = { "/jbr/bin/java" },
             classpathProvider = { "/plugin/ij-rex.jar" },
             windowBinder = { _, _, _, label, launch ->
@@ -305,14 +313,14 @@ class RexShellExecOptionsCustomizerTest {
             launcher = RexShellExecLauncher(launchDir)
         )
 
-        assertTrue(customizer.applyCustomization("ij-rex", options))
+        assertTrue(customizer.applyCustomization(options))
         assertEquals(null, capturedLaunch?.shell)
         assertEquals(listOf("/bin/bash", "-c", "echo hi"), capturedLaunch?.command)
         assertEquals(launchDir.resolve("bootstrap.sh").toString(), options.envs["BASH_ENV"])
     }
 
     @Test
-    fun `passes shell and restores the original ZDOTDIR inside exec script for the fallback new tab`() {
+    fun `passes shell and restores the original ZDOTDIR inside exec script for a new tab`() {
         val launchDir = tempDir.newFolder("launch").toPath()
         val options = createExecOptions(
             initialCommand = listOf("/bin/zsh", "-l"),
@@ -329,19 +337,20 @@ class RexShellExecOptionsCustomizerTest {
             isEnabled = { true },
             resolveSocket = { Path.of("/tmp/rex.sock") },
             isSocketReachable = { true },
-            sessionPrefix = { "ij" },
             javaExecutableProvider = { "/jbr/bin/java" },
             classpathProvider = { "/plugin/ij-rex.jar" },
             parentEnvProvider = { emptyMap() },
-            windowBinder = { _, _, _, _, _ -> null },
+            windowBinder = { _, _, _, label, launch ->
+                assertEquals("/bin/zsh", launch.shell)
+                assertEquals(mapOf("VIRTUAL_ENV" to "/tmp/.venv", "ZDOTDIR" to "/Users/dev/.config/zsh"), launch.env)
+                RexWindowBinding("session:s1", "window:w1", "block:b1", label, false)
+            },
             launcher = RexShellExecLauncher(launchDir)
         )
 
-        assertTrue(customizer.applyCustomization("ij-rex", options))
+        assertTrue(customizer.applyCustomization(options))
         val scriptText = Files.readString(Path.of(options.envs[RexShellExecLauncher.ENV_EXEC_FILE]!!))
-        assertTrue(scriptText.contains("'--shell' '/bin/zsh'"))
         assertTrue(scriptText.contains("export ZDOTDIR='/Users/dev/.config/zsh'"))
-        assertEquals("VIRTUAL_ENV,ZDOTDIR", options.envs[RexShellExecOptionsCustomizer.ENV_FORWARD_ENV_KEYS])
         assertEquals(launchDir.resolve("zdotdir").toString(), options.envs["ZDOTDIR"])
     }
 

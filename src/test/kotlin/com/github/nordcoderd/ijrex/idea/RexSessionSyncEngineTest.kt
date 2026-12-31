@@ -21,6 +21,38 @@ import java.io.IOException
 class RexSessionSyncEngineTest {
 
     @Test
+    fun `switching opens each window ID once even when distinct windows share a title`() {
+        val window = terminalWindow("w1", "shell", "b1")
+        val server = FakeSyncControlSession()
+        server.views["s"] = RexSessionView("s", "project", "w1", listOf(
+            window, window.copy(), terminalWindow("w2", "shell", "b2")
+        ))
+        val host = RecordingTabHost()
+        RexSessionSyncEngine("project", null, host).switchSession(server, "s")
+
+        assertEquals(listOf("open:w1:b1:shell:focus=true", "open:w2:b2:shell:focus=false"), host.actions)
+    }
+
+    @Test
+    fun `a view fetched during IDEA launch cannot detach and reopen the same window`() {
+        val server = FakeSyncControlSession()
+        val host = RecordingTabHost()
+        val engine = RexSessionSyncEngine("project", null, host)
+        val sid = engine.claimOrCreateWindowForIdeaTab(server, null, "Rex").sessionId
+
+        engine.onServerEvent(RexServerEvent.SessionViewChanged(sid, 1)) {
+            val snapshot = server.getSessionView(it)
+            // The new tab is claimed before the watcher applies its older snapshot.
+            engine.claimOrCreateWindowForIdeaTab(server, null, "Logs")
+            snapshot
+        }
+        engine.onServerEvent(RexServerEvent.SessionViewChanged(sid, 2), server::getSessionView)
+
+        assertEquals(emptyList<String>(), host.actions)
+        assertEquals("window:new-2", engine.findWindowIdForBlock("block:new-2"))
+    }
+
+    @Test
     fun `restores three running Rex tabs on IDEA reopen without creating duplicates`() {
         val server = FakeSyncControlSession(
             sessions = mutableListOf(RexSessionSummary("session:s1", "ij:ideaprojects:ij-rex")),
