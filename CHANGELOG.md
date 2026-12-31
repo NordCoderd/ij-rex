@@ -2,6 +2,12 @@
 
 # ij-rex Changelog
 
+## [1.2.0] - 2026-12-31
+
+### Fixed
+
+- Fix an issue that could close Rex terminal tabs after several minutes without keyboard input, even while a command was still running. The plugin now answers server pings while idle.
+
 ## [1.1.0] - 2026-12-31
 
 ### Fixed

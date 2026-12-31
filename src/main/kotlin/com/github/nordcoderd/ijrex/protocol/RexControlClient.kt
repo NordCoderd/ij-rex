@@ -8,6 +8,7 @@ import java.io.Closeable
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicLong
 
 data class RexControlWelcome(
@@ -122,6 +123,34 @@ class RexControlClient private constructor(
     private val gson = Gson()
     private val nextId = AtomicLong(1)
     private val rpcLock = Any()
+    private var bridgeResponses: LinkedBlockingQueue<Result<JsonObject>>? = null
+
+    // Rex closes idle control sockets unless readMessage keeps answering WebSocket pings.
+    private fun startBridgeReader() {
+        val responses = LinkedBlockingQueue<Result<JsonObject>>()
+        bridgeResponses = responses
+        Thread.ofVirtual().name("ij-rex-control").start {
+            try {
+                while (true) responses.add(Result.success(readResponse()))
+            } catch (e: Exception) {
+                ws.close()
+                responses.add(Result.failure(e))
+            }
+        }
+    }
+
+    private fun readResponse(): JsonObject {
+        while (true) {
+            val frame = ws.readMessage()
+            if (frame.opcode == WebSocketFrame.OPCODE_CLOSE) throw IOException("Rex control connection closed")
+            if (frame.opcode != WebSocketFrame.OPCODE_TEXT) continue
+            val msg = JsonParser.parseString(frame.payload.decodeToString()).asJsonObject
+            when (msg["type"]?.asString) {
+                "response" -> return msg
+                "event" -> onEvent?.invoke(msg)
+            }
+        }
+    }
 
     override fun listSessions(): List<RexSessionSummary> =
         parseSessionSummaries(call("session.list", JsonObject()))
@@ -382,28 +411,17 @@ class RexControlClient private constructor(
             ws.sendText(gson.toJson(req))
 
             while (true) {
-                val frame = ws.readMessage()
-                if (frame.opcode == WebSocketFrame.OPCODE_CLOSE) {
-                    throw IOException("Rex control connection closed while waiting for $method")
+                val msg = bridgeResponses?.take()?.getOrThrow() ?: readResponse()
+                if (msg["id"]?.asString != id) continue
+                val err = msg["error"]?.takeIf { it.isJsonObject }?.asJsonObject
+                if (err != null) {
+                    throw RexRpcException(
+                        code = err["code"]?.asString ?: "internal",
+                        message = err["message"]?.asString ?: "unknown error",
+                        status = err["status"]?.asInt ?: 500
+                    )
                 }
-                if (frame.opcode != WebSocketFrame.OPCODE_TEXT) continue
-
-                val msg = JsonParser.parseString(String(frame.payload, StandardCharsets.UTF_8)).asJsonObject
-                when (msg["type"]?.asString) {
-                    "response" -> {
-                        if (msg["id"]?.asString != id) continue
-                        val err = msg["error"]?.takeIf { it.isJsonObject }?.asJsonObject
-                        if (err != null) {
-                            throw RexRpcException(
-                                code = err["code"]?.asString ?: "internal",
-                                message = err["message"]?.asString ?: "unknown error",
-                                status = err["status"]?.asInt ?: 500
-                            )
-                        }
-                        return msg["payload"]?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
-                    }
-                    "event" -> onEvent?.invoke(msg)
-                }
+                return msg["payload"]?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
             }
         }
     }
@@ -464,10 +482,13 @@ class RexControlClient private constructor(
 
         fun sanitizeWindowLabel(raw: String): String = sanitizeLabel(raw)
 
+        fun connectBridge(socketPath: Path): RexControlClient =
+            connect(socketPath, clientName = "ij-rex-bridge").apply { startBridgeReader() }
+
         fun connect(
             socketPath: Path,
             clientName: String = "ij-rex",
-            clientVersion: String = "1.1.0",
+            clientVersion: String = "1.2.0",
             onEvent: ((JsonObject) -> Unit)? = null
         ): RexControlClient {
             val ws = UnixWebSocketClient.connect(socketPath, "/api/control", SUBPROTOCOL_CONTROL)

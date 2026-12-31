@@ -73,6 +73,16 @@ class RexLiveSmokeTest {
 
     @Test
     fun `attaching to a brand-new Rex session renders initial prompt already printed before bridge started`() {
+        checkInteractiveBridge(idleMinutes = 0)
+    }
+
+    @Test
+    fun `idle bridge still accepts input after eleven minutes`() {
+        assumeTrue(System.getenv("IJ_REX_LONG_TESTS") == "1")
+        checkInteractiveBridge(idleMinutes = 11)
+    }
+
+    private fun checkInteractiveBridge(idleMinutes: Long) {
         val socketPath = RexSocketLocator.resolveSocketPath()
         assumeTrue("Local Rex Server socket not reachable at $socketPath", RexSocketLocator.isSocketReachable(socketPath))
 
@@ -131,6 +141,15 @@ class RexLiveSmokeTest {
                 "Expected initial prompt to render immediately on attach without external resize. Got:\n$accumulated",
                 sawPrompt
             )
+
+            if (process.waitFor(idleMinutes, TimeUnit.MINUTES)) {
+                readerThread.join(2000)
+                val alive = RexControlClient.connect(socketPath).use { client ->
+                    client.attachSession(created.sessionId)
+                    client.getSessionView(created.sessionId).containsBlock(blockId)
+                }
+                org.junit.Assert.fail("Bridge exited while idle, block still present=$alive, output=$accumulated")
+            }
 
             // Now send input and verify interactive round-trip + clean exit
             process.outputStream.write("ping\n".toByteArray(StandardCharsets.UTF_8))

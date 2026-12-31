@@ -19,7 +19,9 @@ import java.nio.channels.SocketChannel
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class UnixWebSocketAndControlClientTest {
 
@@ -30,6 +32,7 @@ class UnixWebSocketAndControlClientTest {
     fun `performs control handshake, RPC roundtrips, ping pong, and error handling over Unix socket`() {
         val sockPath = tempFolder.root.toPath().resolve("rex-test.sock")
         val executor = Executors.newSingleThreadExecutor()
+        val idlePong = CountDownLatch(1)
 
         ServerSocketChannel.open(StandardProtocolFamily.UNIX).use { server ->
             server.bind(UnixDomainSocketAddress.of(sockPath))
@@ -59,6 +62,10 @@ class UnixWebSocketAndControlClientTest {
                         val (op, data) = readServerFrame(ch)
                         if (op == 0x8) break
                         if (op == 0xA) {
+                            if (data.decodeToString() == "idle") {
+                                idlePong.countDown()
+                                continue
+                            }
                             assertEquals("ping-payload", String(data, StandardCharsets.UTF_8))
                             continue
                         }
@@ -136,12 +143,15 @@ class UnixWebSocketAndControlClientTest {
                                 """{"type":"response","id":"$id","seq":1,"error":{"code":"method_not_found","message":"unknown $method","status":404}}"""
                         }
                         sendServerFrame(ch, 0x1, reply.toByteArray(StandardCharsets.UTF_8))
+                        if (method == "data.connect") {
+                            sendServerFrame(ch, 0x9, "idle".toByteArray())
+                        }
                     }
                 }
             }
 
             try {
-                RexControlClient.connect(sockPath).use { client ->
+                RexControlClient.connectBridge(sockPath).use { client ->
                     assertEquals("client:test-1", client.welcome.clientId)
                     assertEquals(1_048_576, client.welcome.maxMessageBytes)
 
@@ -180,6 +190,7 @@ class UnixWebSocketAndControlClientTest {
                     val ticket = client.connectData("session:s2", "block:b1")
                     assertEquals("AAECAwQFBgcICQoLDA0ODw", ticket.ticketBase64Url)
                     assertEquals(60_000L, ticket.expiresInMs)
+                    assertTrue("No pong before next terminal input", idlePong.await(3, TimeUnit.SECONDS))
 
                     val written = client.terminalWrite("session:s2", "block:b1", "echo hi\n")
                     assertEquals(8, written)

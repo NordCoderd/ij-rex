@@ -353,7 +353,7 @@ object RexPtyBridgeMain {
         val exitCode = try {
             val args = RexBridgeArgs.parse(rawArgs)
             val socketPath = args.socketPath ?: RexSocketLocator.resolveSocketPath()
-            RexControlClient.connect(socketPath, clientName = "ij-rex-bridge").use { control ->
+            RexControlClient.connectBridge(socketPath).use { control ->
                 val bridge = RexPtyBridge(
                     control = control,
                     dataStreamFactory = { UnixRexDataStream(socketPath) },
